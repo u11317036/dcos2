@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>動物辨識 QRCode 挑戰賽</title>
+    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" type="text/javascript"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f0f8ff;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        h1 {
+            color: #333;
+            margin-top: 20px;
+        }
+
+        #game-container {
+            background-color: white;
+            padding: 20px;
+            border-radius: 15px;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+            width: 90%;
+            max-width: 600px;
+            text-align: center;
+            display: none; /* 初始隱藏，開始後顯示 */
+        }
+
+        #start-screen {
+            text-align: center;
+            margin-top: 100px;
+        }
+
+        button {
+            background-color: #4CAF50;
+            color: white;
+            padding: 15px 30px;
+            border: none;
+            border-radius: 25px;
+            font-size: 18px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+
+        button:hover {
+            background-color: #45a049;
+        }
+
+        button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+
+        #stat-bar {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 20px;
+            font-weight: bold;
+            font-size: 1.1em;
+        }
+
+        #animal-image-container {
+            margin-bottom: 20px;
+            min-height: 250px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            border: 2px solid #ddd;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+
+        #animal-image {
+            max-width: 100%;
+            max-height: 250px;
+            display: block;
+        }
+
+        /* 掃描器區域樣式 */
+        #reader {
+            width: 100%;
+            border-radius: 10px;
+            overflow: hidden;
+            border: 2px solid #333;
+        }
+
+        #feedback {
+            margin-top: 15px;
+            font-size: 1.2em;
+            font-weight: bold;
+            min-height: 1.4em;
+        }
+
+        .correct { color: #4CAF50; }
+        .wrong { color: #f44336; }
+
+        #camera-env-warning {
+            display: none;
+            background: #fff3cd;
+            color: #856404;
+            padding: 14px 16px;
+            border-radius: 10px;
+            margin: 16px auto;
+            max-width: 600px;
+            font-size: 15px;
+            line-height: 1.5;
+            text-align: left;
+            border: 1px solid #ffc107;
+        }
+        #camera-env-warning code {
+            display: block;
+            margin-top: 8px;
+            padding: 8px;
+            background: rgba(0,0,0,0.06);
+            border-radius: 6px;
+            font-size: 13px;
+            word-break: break-all;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="camera-env-warning" role="alert"></div>
+
+    <div id="start-screen">
+        <h1>動物辨識 QRCode 挑戰賽</h1>
+        <p>請準備好代表動物編碼的 QRCode</p>
+        <p>(1=狗, 2=貓, 3=牛, 4=羊)</p>
+        <button onclick="startGame()">開始遊戲 (10題)</button>
+    </div>
+
+    <div id="game-container">
+        <div id="stat-bar">
+            <span>題目: <span id="current-question-num">1</span>/10</span>
+            <span>得分: <span id="score">0</span></span>
+        </div>
+
+        <div id="animal-image-container">
+            <img id="animal-image" src="" alt="動物圖片">
+        </div>
+
+        <div id="reader"></div>
+
+        <div id="feedback"></div>
+
+        <button id="next-btn" onclick="nextQuestion()" style="display:none; margin-top: 15px;">下一題</button>
+    </div>
+
+    <script>
+        // --- 配置區域 ---
+        const TOTAL_QUESTIONS = 10;
+        const ANIMAL_MAP = {
+            1: { name: '狗', img: 'assets/images/1.png', audio: 'assets/audio/1.mp3' },
+            2: { name: '貓', img: 'assets/images/2.png', audio: 'assets/audio/2.mp3' },
+            3: { name: '牛', img: 'assets/images/3.png', audio: 'assets/audio/3.mp3' },
+            4: { name: '羊', img: 'assets/images/4.png', audio: 'assets/audio/4.mp3' }
+        };
+        const VALID_CODES = Object.keys(ANIMAL_MAP); // ['1', '2', '3', '4']
+
+        // --- 遊戲狀態變數 ---
+        let questionsQueue = [];
+        let currentQuestionIndex = 0;
+        let score = 0;
+        let currentCorrectCode = null;
+        let html5QrcodeScanner = null;
+        let isScanningActive = false;
+        let currentAudio = null;
+
+        // --- DOM 元素 ---
+        const startScreen = document.getElementById('start-screen');
+        const gameContainer = document.getElementById('game-container');
+        const animalImg = document.getElementById('animal-image');
+        const currentQNumSpan = document.getElementById('current-question-num');
+        const scoreSpan = document.getElementById('score');
+        const feedbackDiv = document.getElementById('feedback');
+        const nextBtn = document.getElementById('next-btn');
+
+        function updateCameraEnvWarning() {
+            const el = document.getElementById('camera-env-warning');
+            const fileProto = location.protocol === 'file:';
+            const noSecure = typeof window.isSecureContext !== 'undefined' && !window.isSecureContext;
+            const noApi = !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function';
+
+            if (!fileProto && !noSecure && !noApi) {
+                el.style.display = 'none';
+                el.innerHTML = '';
+                return;
+            }
+
+            el.style.display = 'block';
+            let html = '';
+            if (fileProto) {
+                html += '<strong>無法使用攝影機掃描 QRCode</strong><br>';
+                html += '用「雙擊檔案」直接開啟 HTML 時，瀏覽器會阻擋攝影機。請在專案資料夾開啟終端機執行：<code>python3 -m http.server 8765</code>';
+                html += '再用瀏覽器開啟 <code>http://localhost:8765/</code>（或使用 VS Code / Cursor 的 Live Server）。';
+            } else if (noSecure) {
+                html += '<strong>攝影機可能被瀏覽器阻擋</strong><br>';
+                html += '若您是用區網 IP（例如 <code>http://192.168.x.x</code>）開啟，請改用 <strong>https</strong>，或在本機用 <strong>http://localhost:埠號</strong> 開啟。';
+            }
+            if (noApi) {
+                html += '<br><strong>此環境不支援攝影機 API（getUserMedia）。</strong>';
+            }
+            el.innerHTML = html;
+        }
+
+        document.addEventListener('DOMContentLoaded', updateCameraEnvWarning);
+
+        // --- 核心功能函數 ---
+
+        // 1. 生成隨機題目隊列
+        function generateQuestions() {
+            questionsQueue = [];
+            for (let i = 0; i < TOTAL_QUESTIONS; i++) {
+                // 隨機選取 1, 2, 3, 4 其中一個編碼
+                const randomCode = VALID_CODES[Math.floor(Math.random() * VALID_CODES.length)];
+                questionsQueue.push(randomCode);
+            }
+        }
+
+        // 2. 開始遊戲
+        function startGame() {
+            startScreen.style.display = 'none';
+            gameContainer.style.display = 'block';
+            score = 0;
+            currentQuestionIndex = 0;
+            scoreSpan.innerText = score;
+            generateQuestions();
+            
+            // 初始化掃描器
+            initScanner();
+            
+            loadQuestion();
+        }
+
+        // 3. 載入題目
+        function loadQuestion() {
+            isScanningActive = true; // 允許掃描辨識
+            feedbackDiv.innerText = '';
+            feedbackDiv.className = '';
+            nextBtn.style.display = 'none';
+
+            if (currentQuestionIndex < TOTAL_QUESTIONS) {
+                currentQNumSpan.innerText = currentQuestionIndex + 1;
+                currentCorrectCode = questionsQueue[currentQuestionIndex];
+                const animalData = ANIMAL_MAP[currentCorrectCode];
+
+                // 設置圖片路徑
+                animalImg.src = animalData.img;
+                animalImg.alt = animalData.name;
+
+                // 嘗試播放音效 (assets/audio/[編碼].mp3)
+                if (currentAudio) currentAudio.pause(); // 停止上一個聲音
+                currentAudio = new Audio(animalData.audio);
+                currentAudio.play().catch(e => console.log("音效播放失敗(可能無檔案):", e.message));
+
+            } else {
+                endGame();
+            }
+        }
+
+        // 4. 處理下一題按鈕
+        function nextQuestion() {
+            currentQuestionIndex++;
+            loadQuestion();
+        }
+
+        // 5. 遊戲結束
+        function endGame() {
+            isScanningActive = false;
+            if (html5QrcodeScanner) {
+                html5QrcodeScanner.clear(); // 停止攝影機
+            }
+            animalImg.src = ''; // 清空圖片
+            animalImg.alt = '遊戲結束';
+            feedbackDiv.innerHTML = `遊戲結束！<br>您的最終得分是: ${score} / ${TOTAL_QUESTIONS}`;
+            feedbackDiv.className = 'correct';
+            nextBtn.style.display = 'none';
+            
+            // 顯示重新開始按鈕 (可選)
+            const restartBtn = document.createElement('button');
+            restartBtn.innerText = '再玩一次';
+            restartBtn.onclick = () => location.reload();
+            restartBtn.style.marginTop = '20px';
+            gameContainer.appendChild(restartBtn);
+        }
+
+        // --- QRCode 掃描功能函數 ---
+
+        // 初始化 html5-qrcode 掃描器
+        function initScanner() {
+            if (html5QrcodeScanner) {
+                html5QrcodeScanner.clear().catch(function () {});
+                html5QrcodeScanner = null;
+            }
+            const config = {
+                fps: 10,
+                qrbox: function (viewfinderWidth, viewfinderHeight) {
+                    var minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+                    var size = Math.floor(Math.min(minEdge * 0.75, 280));
+                    return { width: Math.max(size, 80), height: Math.max(size, 80) };
+                },
+                aspectRatio: 1.0
+            };
+            html5QrcodeScanner = new Html5QrcodeScanner('reader', config, false);
+            html5QrcodeScanner.render(onScanSuccess, onScanError);
+        }
+
+        // 掃描成功的回調
+        function onScanSuccess(decodedText, decodedResult) {
+            // 如果當前不允許掃描(例如已答對等待下一題)，則忽略
+            if (!isScanningActive) return;
+
+            decodedText = String(decodedText || '').trim().replace(/\r\n|\r|\n/g, '');
+
+            console.log('掃描到文字:', decodedText);
+
+            // 檢查掃描到的內容是否為有效編碼 ('1', '2', '3', '4')
+            if (VALID_CODES.includes(decodedText)) {
+                
+                if (decodedText === currentCorrectCode) {
+                    // **答對了**
+                    isScanningActive = false; // 暫停辨識，防止重複得分
+                    score++;
+                    scoreSpan.innerText = score;
+                    
+                    const animalName = ANIMAL_MAP[currentCorrectCode].name;
+                    feedbackDiv.innerText = `✅ 答對了！這是 ${animalName} (${decodedText})`;
+                    feedbackDiv.className = 'correct';
+                    
+                    // 顯示下一題按鈕
+                    nextBtn.style.display = 'inline-block';
+                    
+                    // 可選：答對時播放特定音效
+                    // new Audio('assets/audio/correct.mp3').play(); 
+
+                } else {
+                    // **答錯了 (掃描到有效的動物編碼但不是當前題目)**
+                    const scannnedAnimalName = ANIMAL_MAP[decodedText].name;
+                    feedbackDiv.innerText = `❌ 錯囉！你掃描到的是 ${scannnedAnimalName} (${decodedText})，再試一次！`;
+                    feedbackDiv.className = 'wrong';
+                }
+            } else {
+                // 掃描到無關的 QRCode 內容
+                feedbackDiv.innerText = `❓ 掃描到未知編碼: ${decodedText}，請掃描 1~4 的 QRCode`;
+                feedbackDiv.className = '';
+            }
+        }
+
+        // 掃描失敗的回調 (通常忽略，因為每一幀都在掃描)
+        function onScanError(errorMessage) {
+            // console.warn(`QR Error: ${errorMessage}`);
+        }
+
+    </script>
+</body>
+</html>
